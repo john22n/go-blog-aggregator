@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -11,6 +12,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/john22n/gator/internal/database"
 	"github.com/john22n/gator/internal/rssfeed"
+
+	"github.com/lib/pq"
 )
 
 func handlerAddFeed(s *state, cmd command, user database.User) error {
@@ -96,45 +99,51 @@ func scrapeFeeds(s *state) {
 }
 
 func scrapeFeed(db *database.Queries, feed database.Feed) {
+	layouts := []string{time.RFC1123Z, time.RFC1123, time.RFC3339}
 	_, err := db.MarkFeedFetched(context.Background(), feed.ID)
 	if err != nil {
-		log.Printf("couldnt makr feed %s fetched: %v", feed.Name, err)
+		log.Printf("couldnt make feed %s fetched: %v", feed.Name, err)
 		return
 	}
 	feedData, err := rssfeed.FetchFeed(context.Background(), feed.Url)
 	if err != nil {
 		log.Printf("couldnt collect feed %s: %v", feed.Name, err)
+		return
 	}
 
 	for _, feedItem := range feedData.Channel.Item {
-		parsedPubDate, err := time.Parse(time.RFC1123Z, feedItem.PubDate)
-		if err != nil {
-			log.Printf("error parsing pubDate: %s", err)
+		publishedAt := sql.NullTime{}
+		for _, layout := range layouts {
+			if parsedPubDate, err := time.Parse(layout, strings.TrimSpace(feedItem.PubDate)); err == nil {
+				publishedAt = sql.NullTime{
+					Time:  parsedPubDate,
+					Valid: true,
+				}
+				break
+			}
 		}
 
 		savedPost, err := db.CreatePost(context.Background(), database.CreatePostParams{
 			ID:        uuid.New(),
 			CreatedAt: time.Now().UTC(),
 			UpdatedAt: time.Now().UTC(),
-			Title:     feedData.Channel.Title,
+			Title:     feedItem.Title,
+			Url:       feedItem.Link,
 			Description: sql.NullString{
-				String: feedData.Channel.Description,
-				Valid:  feedData.Channel.Description != "",
+				String: feedItem.Description,
+				Valid:  feedItem.Description != "",
 			},
-			PublishedAt: sql.NullTime{
-				Time:  parsedPubDate,
-				Valid: true,
-			},
-			FeedID: feed.ID,
+			PublishedAt: publishedAt,
+			FeedID:      feed.ID,
 		})
 		if err != nil {
-			if strings.Contains(err.Error(), "duplicate") {
+			if pqErr, ok := errors.AsType[*pq.Error](err); ok && pqErr.Code == "23505" {
 				continue
-			} else {
-				log.Printf("error creating post from feed: %s", err)
 			}
+			log.Printf("error creating post: %v", err)
+			continue
 		}
-		log.Printf("Post created from feed: %v", savedPost)
+		log.Printf("Post created from feed: %v", savedPost.Title)
 	}
 
 }
