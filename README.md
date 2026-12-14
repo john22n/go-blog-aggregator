@@ -3,6 +3,26 @@
 Gator is a command-line RSS feed aggregator. Add and follow feeds, collect posts
 into PostgreSQL, and browse posts from the feeds you follow.
 
+## Why collection and browsing run separately
+
+`gator agg` [fetches one feed per interval](handler_agg.go). PostgreSQL picks
+the [least recently updated feed](sql/queries/feeds.sql), and the
+[collector](handler_feed.go) advances its timestamp before making the HTTP
+request. A broken feed therefore gives the next feed a turn. The cost is that
+a failed request waits for another rotation before Gator retries it.
+
+`gator browse` [reads saved posts through the current user's follows](sql/queries/posts.sql).
+It works when publishers are offline, but new posts only appear after the
+collector fetches them. With ten feeds and a one-minute interval, expect about
+ten minutes between visits to a feed if requests finish within the interval.
+
+## Run the tests
+
+Run `go test ./...` from the repo root. The [RSS tests](tests/rss_test.go)
+use a local HTTP server to check item order, escaped text and incomplete XML.
+They need neither a PostgreSQL instance nor a live feed. [CI](.github/workflows/ci.yml)
+runs the same command on pushes and pull requests.
+
 ## Prerequisites
 
 - **Go 1.27.2 or newer** to build and install the CLI. Install it from
